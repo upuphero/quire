@@ -28,6 +28,21 @@ export interface FsChangedPayload {
   paths: string[];
 }
 
+export interface GitStatusInfo {
+  initialized: boolean;
+  branch: string;
+  dirty_count: number;
+  ahead: number;
+  behind: number;
+}
+
+export interface CheckpointResult {
+  commit_hash: string;
+  message: string;
+}
+
+export type ExternalTarget = "terminal" | "folder" | "agent";
+
 export interface TauriCommandError {
   code: "CONFLICT" | "NOT_FOUND" | "SANDBOX_ERROR" | "IO_ERROR" | "WATCHER_ERROR" | "DIALOG_ERROR" | string;
   message: string;
@@ -97,6 +112,24 @@ export async function archiveProposal(
   return invoke<string>("archive_proposal", {
     proposalRelPath,
     updatedContent: updatedContent ?? null,
+  });
+}
+
+export async function gitGetStatus(): Promise<GitStatusInfo> {
+  return invoke<GitStatusInfo>("git_get_status");
+}
+
+export async function gitCreateCheckpoint(message: string): Promise<CheckpointResult> {
+  return invoke<CheckpointResult>("git_create_checkpoint", { message });
+}
+
+export async function openInExternal(
+  target: ExternalTarget,
+  customCmd?: string
+): Promise<void> {
+  return invoke<void>("open_in_external", {
+    target,
+    customCmd: customCmd ?? null,
   });
 }
 

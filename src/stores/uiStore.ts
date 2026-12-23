@@ -9,8 +9,22 @@ export interface ChapterMetaSummary {
   language?: NovelLanguage;
 }
 
+export type ActiveWorkbenchView = "studio" | "inbox";
+export type RightDrawerTab = "blueprint" | "foreshadow" | "reviews" | "agent";
+
+const AGENT_CMD_STORAGE_KEY = "quire.customAgentCmd";
+
+function loadSavedAgentCmd(): string {
+  try {
+    return window.localStorage.getItem(AGENT_CMD_STORAGE_KEY) || "agy";
+  } catch {
+    return "agy";
+  }
+}
+
 interface UiState {
   activeVault: VaultInfo | null;
+  activeView: ActiveWorkbenchView;
   novelConfig: NovelConfig | null;
   novelConfigRaw: string;
   novelConfigSha: string;
@@ -18,34 +32,44 @@ interface UiState {
   selectedChapterId: string | null;
   leftSidebarOpen: boolean;
   rightSidebarOpen: boolean;
+  rightTab: RightDrawerTab;
   languageOverride: NovelLanguage | null;
   pendingProposals: string[];
+  customAgentCmd: string;
 
   setVault: (vault: VaultInfo | null) => void;
+  setActiveView: (view: ActiveWorkbenchView) => void;
   setNovelConfigState: (config: NovelConfig, raw: string, sha: string) => void;
   setChapterSummaries: (map: Record<string, ChapterMetaSummary>) => void;
   upsertChapterSummary: (summary: ChapterMetaSummary) => void;
   setSelectedChapterId: (id: string | null) => void;
   toggleLeftSidebar: () => void;
   toggleRightSidebar: () => void;
+  setRightSidebarOpen: (open: boolean) => void;
+  setRightTab: (tab: RightDrawerTab) => void;
   setLanguageOverride: (lang: NovelLanguage | null) => void;
   setPendingProposals: (paths: string[]) => void;
+  setCustomAgentCmd: (cmd: string) => void;
   resetVaultState: () => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
   activeVault: null,
+  activeView: "studio",
   novelConfig: null,
   novelConfigRaw: "",
   novelConfigSha: "",
   chapterSummaries: {},
   selectedChapterId: null,
   leftSidebarOpen: true,
-  rightSidebarOpen: false,
+  rightSidebarOpen: true,
+  rightTab: "blueprint",
   languageOverride: null,
   pendingProposals: [],
+  customAgentCmd: typeof window !== "undefined" ? loadSavedAgentCmd() : "agy",
 
   setVault: (vault) => set({ activeVault: vault }),
+  setActiveView: (activeView) => set({ activeView }),
   setNovelConfigState: (novelConfig, novelConfigRaw, novelConfigSha) =>
     set({ novelConfig, novelConfigRaw, novelConfigSha }),
   setChapterSummaries: (chapterSummaries) => set({ chapterSummaries }),
@@ -59,11 +83,22 @@ export const useUiStore = create<UiState>((set) => ({
     set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
   toggleRightSidebar: () =>
     set((s) => ({ rightSidebarOpen: !s.rightSidebarOpen })),
+  setRightSidebarOpen: (rightSidebarOpen) => set({ rightSidebarOpen }),
+  setRightTab: (rightTab) => set({ rightTab, rightSidebarOpen: true }),
   setLanguageOverride: (languageOverride) => set({ languageOverride }),
   setPendingProposals: (pendingProposals) => set({ pendingProposals }),
+  setCustomAgentCmd: (customAgentCmd) => {
+    try {
+      window.localStorage.setItem(AGENT_CMD_STORAGE_KEY, customAgentCmd);
+    } catch {
+      // Ignore storage failures in restricted environments
+    }
+    set({ customAgentCmd });
+  },
   resetVaultState: () =>
     set({
       activeVault: null,
+      activeView: "studio",
       novelConfig: null,
       novelConfigRaw: "",
       novelConfigSha: "",

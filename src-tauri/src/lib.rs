@@ -1,4 +1,5 @@
 pub mod fs_atomic;
+pub mod git_ops;
 pub mod path_sandbox;
 pub mod watcher;
 
@@ -6,6 +7,10 @@ use crate::fs_atomic::{
     archive_proposal_in_vault, atomic_write_text_in_vault, list_vault_files_in_vault,
     read_text_with_hash_in_vault, scaffold_vault_template, EchoGuard, FileWithHash, VaultFileEntry,
     WriteResult,
+};
+use crate::git_ops::{
+    git_checkpoint_in_vault, git_status_in_vault, open_external_in_vault, CheckpointResult,
+    GitError, GitStatusInfo,
 };
 use crate::path_sandbox::{validate_vault_root, SandboxError};
 use crate::watcher::VaultWatcher;
@@ -86,6 +91,22 @@ impl From<SandboxError> for CommandError {
     fn from(err: SandboxError) -> Self {
         Self {
             code: "SANDBOX_ERROR".into(),
+            message: err.to_string(),
+            current_sha256: None,
+            expected_sha256: None,
+        }
+    }
+}
+
+impl From<GitError> for CommandError {
+    fn from(err: GitError) -> Self {
+        let code = match err {
+            GitError::NotInitialized => "GIT_NOT_INITIALIZED",
+            GitError::NothingToCommit => "GIT_CLEAN",
+            GitError::Spawn(_) | GitError::CommandFailed(_) => "GIT_ERROR",
+        };
+        Self {
+            code: code.into(),
             message: err.to_string(),
             current_sha256: None,
             expected_sha256: None,
@@ -308,6 +329,36 @@ fn archive_proposal(
     .map_err(Into::into)
 }
 
+#[tauri::command]
+fn git_get_status(state: State<'_, AppState>) -> Result<GitStatusInfo, CommandError> {
+    let root = current_vault_root(&state)?;
+    git_status_in_vault(&root).map_err(Into::into)
+}
+
+#[tauri::command]
+fn git_create_checkpoint(
+    state: State<'_, AppState>,
+    message: String,
+) -> Result<CheckpointResult, CommandError> {
+    let root = current_vault_root(&state)?;
+    git_checkpoint_in_vault(&root, &message).map_err(Into::into)
+}
+
+#[tauri::command]
+fn open_in_external(
+    state: State<'_, AppState>,
+    target: String,
+    custom_cmd: Option<String>,
+) -> Result<(), CommandError> {
+    let root = current_vault_root(&state)?;
+    open_external_in_vault(&root, &target, custom_cmd.as_deref()).map_err(|msg| CommandError {
+        code: "EXTERNAL_LAUNCH_ERROR".into(),
+        message: msg,
+        current_sha256: None,
+        expected_sha256: None,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -322,6 +373,9 @@ pub fn run() {
             read_text_with_hash,
             atomic_write_text,
             archive_proposal,
+            git_get_status,
+            git_create_checkpoint,
+            open_in_external,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quire desktop application");

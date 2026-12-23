@@ -9,22 +9,31 @@ import {
 import type { NovelLanguage } from "@/lib/schemas";
 import { createNovelExtensions } from "./novelExtensions";
 
+export interface QuoteJumpRequest {
+  text: string;
+  nonce: number;
+}
+
 interface NovelEditorProps {
   /** Unique document identity + reload token so switching chapters or external reload cleanly resets content */
   documentKey: string;
   /** Markdown body without YAML frontmatter */
   markdownBody: string;
   language: NovelLanguage;
+  highlightQuote?: QuoteJumpRequest | null;
   onChange: (nextMarkdownBody: string) => void;
   onCompositionChange?: (composing: boolean) => void;
+  onQuoteJumpResult?: (found: boolean) => void;
 }
 
 export function NovelEditor({
   documentKey,
   markdownBody,
   language,
+  highlightQuote,
   onChange,
   onCompositionChange,
+  onQuoteJumpResult,
 }: NovelEditorProps) {
   const isComposingRef = useRef(false);
   const isApplyingExternalRef = useRef(false);
@@ -93,6 +102,58 @@ export function NovelEditor({
       isApplyingExternalRef.current = false;
     }
   }, [editor, documentKey, markdownBody]);
+
+  // Jump to and select quoted text when clicked in the Reviews drawer
+  useEffect(() => {
+    if (!editor || !highlightQuote?.text) return;
+    const rawNeedle = highlightQuote.text.trim();
+    if (!rawNeedle) return;
+
+    const candidates = [rawNeedle];
+    if (rawNeedle.length > 16) {
+      candidates.push(rawNeedle.slice(0, 16));
+    }
+    if (rawNeedle.length > 10) {
+      candidates.push(rawNeedle.slice(0, 10));
+    }
+
+    let matchRange: { from: number; to: number } | null = null;
+
+    for (const needle of candidates) {
+      editor.state.doc.descendants((node, pos) => {
+        if (matchRange) return false;
+        if (!node.isTextblock) return true;
+        const blockText = node.textContent;
+        const idx = blockText.indexOf(needle);
+        if (idx !== -1) {
+          const from = pos + 1 + idx;
+          const to = from + needle.length;
+          matchRange = { from, to };
+          return false;
+        }
+        return true;
+      });
+      if (matchRange) break;
+    }
+
+    if (matchRange) {
+      const { from, to } = matchRange;
+      editor.chain().focus().setTextSelection({ from, to }).run();
+      try {
+        const domAt = editor.view.domAtPos(from);
+        const el =
+          domAt.node instanceof Element
+            ? domAt.node
+            : domAt.node.parentElement;
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {
+        // Fallback if DOM node cannot be scrolled
+      }
+      onQuoteJumpResult?.(true);
+    } else {
+      onQuoteJumpResult?.(false);
+    }
+  }, [editor, highlightQuote, onQuoteJumpResult]);
 
   if (!editor) {
     return (

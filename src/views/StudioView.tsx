@@ -1,25 +1,38 @@
 import {
   AlertTriangle,
   BookMarked,
+  Check,
   CheckCircle2,
+  ClipboardCopy,
+  Copy,
   FolderSync,
+  GitBranch,
+  GitCommitHorizontal,
   Inbox,
   Loader2,
   PanelLeft,
   PanelRight,
+  PenLine,
   Plus,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NovelEditor } from "@/components/editor/NovelEditor";
+import { NovelEditor, type QuoteJumpRequest } from "@/components/editor/NovelEditor";
+import { RightStudioDrawer } from "@/components/studio/RightStudioDrawer";
+import { buildAgentPrompt } from "@/lib/agentPrompts";
 import { cn } from "@/lib/cn";
+import { exportWebNovelPlainText } from "@/lib/exporter";
 import type { ChapterFrontmatter, ChapterStatus, NovelLanguage } from "@/lib/schemas";
 import {
   atomicWriteText,
+  gitCreateCheckpoint,
+  gitGetStatus,
   isConflictError,
   listVaultFiles,
   listenVaultFsChanges,
   readTextWithHash,
+  type GitStatusInfo,
 } from "@/lib/tauriApi";
+import { countBilingualWords } from "@/lib/wordCount";
 import {
   appendChapterToConfigYaml,
   mergeFrontmatterAndBody,
@@ -27,6 +40,7 @@ import {
   parseNovelConfig,
 } from "@/lib/yamlMerge";
 import { useUiStore, type ChapterMetaSummary } from "@/stores/uiStore";
+import { InboxView } from "@/views/InboxView";
 
 const STATUS_LABELS: Record<ChapterStatus, { label: string; badge: string }> = {
   outline: { label: "大纲", badge: "bg-stone-100 text-stone-600" },
@@ -54,6 +68,7 @@ interface ActiveChapterDoc {
 export function StudioView() {
   const {
     activeVault,
+    activeView,
     novelConfig,
     novelConfigRaw,
     novelConfigSha,
@@ -63,12 +78,14 @@ export function StudioView() {
     rightSidebarOpen,
     languageOverride,
     pendingProposals,
+    setActiveView,
     setNovelConfigState,
     setChapterSummaries,
     upsertChapterSummary,
     setSelectedChapterId,
     toggleLeftSidebar,
     toggleRightSidebar,
+    setRightTab,
     setLanguageOverride,
     setPendingProposals,
     resetVaultState,
@@ -78,6 +95,25 @@ export function StudioView() {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [externalConflictNotice, setExternalConflictNotice] = useState(false);
+  const [fsRefreshTick, setFsRefreshTick] = useState(0);
+
+  // Quote jump highlighting state (from Reviews drawer)
+  const [quoteJump, setQuoteJump] = useState<QuoteJumpRequest | null>(null);
+  const [quoteToast, setQuoteToast] = useState<string | null>(null);
+
+  // Publish export copy state
+  const [exportCopied, setExportCopied] = useState(false);
+
+  // Finalized chapter sync-state quick banner
+  const [showFinalSyncPrompt, setShowFinalSyncPrompt] = useState(false);
+  const [finalSyncCopied, setFinalSyncCopied] = useState(false);
+
+  // Git footer bar state
+  const [gitStatus, setGitStatus] = useState<GitStatusInfo | null>(null);
+  const [checkpointOpen, setCheckpointOpen] = useState(false);
+  const [checkpointMsg, setCheckpointMsg] = useState("");
+  const [checkpointBusy, setCheckpointBusy] = useState(false);
+  const [gitFeedback, setGitFeedback] = useState<string | null>(null);
 
   const isDirtyRef = useRef(false);
   const isComposingRef = useRef(false);
@@ -87,6 +123,15 @@ export function StudioView() {
   useEffect(() => {
     chapterDocRef.current = chapterDoc;
   }, [chapterDoc]);
+
+  const refreshGitStatus = useCallback(async () => {
+    try {
+      const status = await gitGetStatus();
+      setGitStatus(status);
+    } catch {
+      setGitStatus(null);
+    }
+  }, []);
 
   const refreshPendingProposals = useCallback(async () => {
     try {
@@ -144,6 +189,7 @@ export function StudioView() {
         const parsed = parseChapterDocument(file.content, chapterId);
         isDirtyRef.current = false;
         setExternalConflictNotice(false);
+        setShowFinalSyncPrompt(false);
         setSaveState("saved");
         setSaveError(null);
         setChapterDoc((prev) => ({
@@ -162,7 +208,6 @@ export function StudioView() {
           language: parsed.frontmatter.language,
         });
       } catch {
-        // Chapter exists in novel.config.yaml but disk file has not been initialized yet
         const nowIso = new Date().toISOString();
         const fallbackFm: ChapterFrontmatter = {
           id: chapterId,
@@ -173,6 +218,7 @@ export function StudioView() {
         };
         isDirtyRef.current = false;
         setExternalConflictNotice(false);
+        setShowFinalSyncPrompt(false);
         setSaveState("idle");
         setChapterDoc({
           id: chapterId,
@@ -193,7 +239,8 @@ export function StudioView() {
     if (!activeVault) return;
     void loadVaultConfigAndTree();
     void refreshPendingProposals();
-  }, [activeVault, loadVaultConfigAndTree, refreshPendingProposals]);
+    void refreshGitStatus();
+  }, [activeVault, loadVaultConfigAndTree, refreshPendingProposals, refreshGitStatus]);
 
   // Load selected chapter
   useEffect(() => {
@@ -210,6 +257,8 @@ export function StudioView() {
 
     listenVaultFsChanges(({ paths }) => {
       const lowerPaths = paths.map((p) => p.toLowerCase());
+      setFsRefreshTick((n) => n + 1);
+      void refreshGitStatus();
 
       if (lowerPaths.some((p) => p.startsWith("proposals/"))) {
         void refreshPendingProposals();
@@ -222,10 +271,8 @@ export function StudioView() {
       const active = chapterDocRef.current;
       if (active && lowerPaths.includes(active.relPath.toLowerCase())) {
         if (!isDirtyRef.current && !isComposingRef.current) {
-          // Safe hot-reload when user has no unsaved edits and is not mid-IME composition
           void loadChapterById(active.id, true);
         } else {
-          // Never overwrite user edits; show non-blocking conflict banner
           setExternalConflictNotice(true);
           setSaveState("conflict");
         }
@@ -239,11 +286,13 @@ export function StudioView() {
     return () => {
       unlisten?.();
     };
-  }, [loadChapterById, loadVaultConfigAndTree, refreshPendingProposals]);
+  }, [loadChapterById, loadVaultConfigAndTree, refreshGitStatus, refreshPendingProposals]);
 
   const flushSave = useCallback(
-    async (docToSave: ActiveChapterDoc, forceOverwrite = false) => {
-      if (isComposingRef.current && !forceOverwrite) return;
+    async (docToSave: ActiveChapterDoc, forceOverwrite = false): Promise<string> => {
+      if (isComposingRef.current && !forceOverwrite) {
+        return docToSave.baseSha256;
+      }
 
       setSaveState("saving");
       setSaveError(null);
@@ -285,6 +334,8 @@ export function StudioView() {
           status: nextFm.status,
           language: nextFm.language,
         });
+        void refreshGitStatus();
+        return res.sha256;
       } catch (err) {
         if (isConflictError(err)) {
           setExternalConflictNotice(true);
@@ -297,10 +348,24 @@ export function StudioView() {
               : String(err)
           );
         }
+        return docToSave.baseSha256;
       }
     },
-    [upsertChapterSummary]
+    [refreshGitStatus, upsertChapterSummary]
   );
+
+  const ensureCurrentChapterSaved = useCallback(async (): Promise<string> => {
+    const active = chapterDocRef.current;
+    if (!active) return "";
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!isDirtyRef.current && active.baseSha256) {
+      return active.baseSha256;
+    }
+    return flushSave(active, false);
+  }, [flushSave]);
 
   const scheduleAutoSave = useCallback(
     (nextDoc: ActiveChapterDoc) => {
@@ -341,6 +406,10 @@ export function StudioView() {
 
   const handleMetaUpdate = useCallback(
     (patch: Partial<ChapterFrontmatter>) => {
+      if (patch.status === "final") {
+        setShowFinalSyncPrompt(true);
+        setFinalSyncCopied(false);
+      }
       setChapterDoc((prev) => {
         if (!prev) return prev;
         const nextDoc: ActiveChapterDoc = {
@@ -384,6 +453,8 @@ export function StudioView() {
 
         await loadVaultConfigAndTree();
         setSelectedChapterId(newChapterId);
+        setActiveView("studio");
+        void refreshGitStatus();
       } catch (err) {
         setSaveError(
           typeof err === "object" && err !== null && "message" in err
@@ -399,6 +470,8 @@ export function StudioView() {
       novelConfigSha,
       loadVaultConfigAndTree,
       setSelectedChapterId,
+      setActiveView,
+      refreshGitStatus,
     ]
   );
 
@@ -408,7 +481,11 @@ export function StudioView() {
     return novelConfig?.default_language ?? "zh";
   }, [languageOverride, chapterDoc?.frontmatter.language, novelConfig?.default_language]);
 
-  // Compute global 0-based order across all volumes
+  const wordStats = useMemo(
+    () => countBilingualWords(chapterDoc?.body ?? ""),
+    [chapterDoc?.body]
+  );
+
   const chapterGlobalIndex = useMemo(() => {
     const map = new Map<string, number>();
     let cursor = 0;
@@ -420,274 +497,580 @@ export function StudioView() {
     return map;
   }, [novelConfig]);
 
+  const currentOrderLabel = useMemo(() => {
+    if (!chapterDoc) return "";
+    const idx = chapterGlobalIndex.get(chapterDoc.id) ?? 0;
+    return formatChapterOrder(idx, activeLanguage);
+  }, [chapterDoc, chapterGlobalIndex, activeLanguage]);
+
+  async function handleCopyPublishExport() {
+    if (!chapterDoc) return;
+    const text = exportWebNovelPlainText(
+      chapterDoc.body,
+      novelConfig?.export_preset,
+      activeLanguage
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      setExportCopied(true);
+      window.setTimeout(() => setExportCopied(false), 2000);
+    } catch {
+      setSaveError("复制发布稿失败：请检查系统剪贴板权限。");
+    }
+  }
+
+  async function handleCopyFinalSyncPrompt() {
+    if (!chapterDoc) return;
+    const sha = await ensureCurrentChapterSaved();
+    const prompt = buildAgentPrompt("sync-state", {
+      chapterId: chapterDoc.id,
+      chapterTitle: chapterDoc.frontmatter.title,
+      chapterOrderLabel: currentOrderLabel,
+      baseSha256: sha,
+    });
+    await navigator.clipboard.writeText(prompt);
+    setFinalSyncCopied(true);
+    window.setTimeout(() => setFinalSyncCopied(false), 2500);
+  }
+
+  async function handleCreateCheckpoint() {
+    setCheckpointBusy(true);
+    setGitFeedback(null);
+    try {
+      await ensureCurrentChapterSaved();
+      const defaultMsg = chapterDoc
+        ? `checkpoint: update ${chapterDoc.id} (${chapterDoc.frontmatter.title})`
+        : "checkpoint: save novel progress";
+      const res = await gitCreateCheckpoint(checkpointMsg.trim() || defaultMsg);
+      setCheckpointMsg("");
+      setCheckpointOpen(false);
+      setGitFeedback(`已存档 ${res.commit_hash}: ${res.message}`);
+      await refreshGitStatus();
+      window.setTimeout(() => setGitFeedback(null), 4000);
+    } catch (err) {
+      const msg =
+        typeof err === "object" && err !== null && "message" in err
+          ? String((err as { message: unknown }).message)
+          : String(err);
+      setGitFeedback(msg);
+    } finally {
+      setCheckpointBusy(false);
+    }
+  }
+
+  const handleVaultMutatedFromInbox = useCallback(() => {
+    setFsRefreshTick((n) => n + 1);
+    void refreshPendingProposals();
+    void loadVaultConfigAndTree();
+    void refreshGitStatus();
+    if (chapterDocRef.current) {
+      void loadChapterById(chapterDocRef.current.id, true);
+    }
+  }, [loadChapterById, loadVaultConfigAndTree, refreshGitStatus, refreshPendingProposals]);
+
+  const handleJumpToChapterReview = useCallback(
+    (chId: string) => {
+      setSelectedChapterId(chId);
+      setActiveView("studio");
+      setRightTab("reviews");
+    },
+    [setActiveView, setRightTab, setSelectedChapterId]
+  );
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-stone-50 text-stone-900">
-      {/* 左栏：动态卷章目录树 */}
-      {leftSidebarOpen && (
-        <aside className="flex w-64 shrink-0 flex-col border-r border-stone-200 bg-stone-100/70">
-          <div className="flex items-center justify-between border-b border-stone-200 px-3.5 py-3">
-            <button
-              type="button"
-              onClick={resetVaultState}
-              title="切换小说目录"
-              className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-stone-200/70"
-            >
-              <BookMarked className="h-4 w-4 shrink-0 text-stone-700" />
-              <span className="truncate text-sm font-semibold text-stone-900">
-                {novelConfig?.title ?? activeVault?.name ?? "Quire"}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={toggleLeftSidebar}
-              title="折叠目录栏"
-              className="rounded-md p-1 text-stone-500 hover:bg-stone-200/70 hover:text-stone-900"
-            >
-              <PanelLeft className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto px-2.5 py-3">
-            {(novelConfig?.volumes ?? []).map((vol, volIdx) => (
-              <div key={vol.id} className="mb-4">
-                <div className="mb-1.5 flex items-center justify-between px-2">
-                  <span className="truncate text-xs font-semibold tracking-wide text-stone-500">
-                    {vol.title}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCreateChapter(volIdx)}
-                    title="在此卷末尾新建章节"
-                    className="rounded p-0.5 text-stone-400 transition hover:bg-stone-200 hover:text-stone-900"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                <ul className="space-y-0.5">
-                  {vol.chapters.map((chId) => {
-                    const summary = chapterSummaries[chId];
-                    const globalIdx = chapterGlobalIndex.get(chId) ?? 0;
-                    const statusInfo =
-                      STATUS_LABELS[summary?.status ?? "outline"] ??
-                      STATUS_LABELS.draft;
-                    const isSelected = selectedChapterId === chId;
-
-                    return (
-                      <li key={chId}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedChapterId(chId)}
-                          className={cn(
-                            "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition",
-                            isSelected
-                              ? "bg-white font-medium text-stone-950 shadow-xs ring-1 ring-stone-200"
-                              : "text-stone-700 hover:bg-stone-200/50"
-                          )}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] text-stone-400">
-                              {formatChapterOrder(
-                                globalIdx,
-                                novelConfig?.default_language ?? "zh"
-                              )}
-                              <span className="ml-1.5 font-mono text-[10px]">
-                                {chId}
-                              </span>
-                            </div>
-                            <div className="truncate text-xs font-medium">
-                              {summary?.title || "未命名章节"}
-                            </div>
-                          </div>
-                          <span
-                            className={cn(
-                              "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
-                              statusInfo.badge
-                            )}
-                          >
-                            {statusInfo.label}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ))}
-          </div>
-        </aside>
-      )}
-
-      {/* 中栏：沉浸式写作主区 */}
-      <div className="flex min-w-0 flex-1 flex-col bg-white">
-        {/* 顶部细状态栏 */}
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-stone-200/80 px-4">
-          <div className="flex min-w-0 items-center gap-2">
-            {!leftSidebarOpen && (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-50 text-stone-900">
+      {/* 主工作区 */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* 左栏：动态卷章目录树 */}
+        {leftSidebarOpen && (
+          <aside className="flex w-64 shrink-0 flex-col border-r border-stone-200 bg-stone-100/70">
+            <div className="flex items-center justify-between border-b border-stone-200 px-3.5 py-3">
+              <button
+                type="button"
+                onClick={resetVaultState}
+                title="切换小说目录"
+                className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-stone-200/70"
+              >
+                <BookMarked className="h-4 w-4 shrink-0 text-stone-700" />
+                <span className="truncate text-sm font-semibold text-stone-900">
+                  {novelConfig?.title ?? activeVault?.name ?? "Quire"}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={toggleLeftSidebar}
-                title="展开目录栏"
-                className="rounded-md p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                title="折叠目录栏"
+                className="rounded-md p-1 text-stone-500 hover:bg-stone-200/70 hover:text-stone-900"
               >
                 <PanelLeft className="h-4 w-4" />
               </button>
-            )}
-            {chapterDoc && (
-              <>
-                <span className="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 font-mono text-xs text-stone-500">
-                  {chapterDoc.id}
-                </span>
-                <input
-                  type="text"
-                  value={chapterDoc.frontmatter.title}
-                  onChange={(e) => handleMetaUpdate({ title: e.target.value })}
-                  aria-label="章节标题"
-                  className="min-w-0 bg-transparent text-sm font-semibold text-stone-900 focus:outline-none"
-                />
-                <select
-                  value={chapterDoc.frontmatter.status}
-                  onChange={(e) =>
-                    handleMetaUpdate({ status: e.target.value as ChapterStatus })
-                  }
-                  aria-label="章节状态"
-                  className="rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-xs text-stone-700 focus:border-stone-400 focus:outline-none"
-                >
-                  <option value="outline">大纲</option>
-                  <option value="draft">草稿</option>
-                  <option value="revising">精修</option>
-                  <option value="final">定稿</option>
-                </select>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-3 text-xs">
-            {/* ZH/EN 排版切换 */}
-            <button
-              type="button"
-              onClick={() =>
-                setLanguageOverride(activeLanguage === "zh" ? "en" : "zh")
-              }
-              className="rounded-md border border-stone-200 px-2 py-1 font-mono text-[11px] text-stone-600 transition hover:bg-stone-100"
-              title="切换中英文视图排版"
-            >
-              {activeLanguage.toUpperCase()}
-            </button>
-
-            {/* 保存状态指示 */}
-            <SaveStatusBadge state={saveState} error={saveError} />
-
-            {/* Proposals 实时红点提醒 */}
-            <button
-              type="button"
-              onClick={toggleRightSidebar}
-              className="relative inline-flex items-center gap-1.5 rounded-md border border-stone-200 px-2.5 py-1 text-stone-700 transition hover:bg-stone-100"
-              title="待审 AI 提案与右侧辅助抽屉"
-            >
-              <Inbox className="h-3.5 w-3.5" />
-              <span>提案</span>
-              {pendingProposals.length > 0 && (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-semibold text-white">
-                  {pendingProposals.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleRightSidebar}
-              title="切换右侧辅助抽屉"
-              className="rounded-md p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
-            >
-              <PanelRight className="h-4 w-4" />
-            </button>
-          </div>
-        </header>
-
-        {/* 外部修改冲突非阻塞提示条 */}
-        {externalConflictNotice && chapterDoc && (
-          <div className="flex items-center justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              <span>
-                磁盘文件 <code className="font-mono">{chapterDoc.relPath}</code>{" "}
-                已被外部编辑器修改，当前未自动覆盖你的输入。
-              </span>
             </div>
-            <div className="flex items-center gap-2">
+
+            {/* 视图导航：写作台 / 清样收件箱 */}
+            <div className="grid grid-cols-2 gap-1.5 border-b border-stone-200/80 p-2">
               <button
                 type="button"
-                onClick={() => void loadChapterById(chapterDoc.id, true)}
-                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100"
+                onClick={() => setActiveView("studio")}
+                className={cn(
+                  "inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition",
+                  activeView === "studio"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-600 hover:bg-stone-200/70"
+                )}
               >
-                <FolderSync className="h-3.5 w-3.5" />
-                以磁盘为准重载
+                <PenLine className="h-3.5 w-3.5" />
+                写作台
               </button>
               <button
                 type="button"
-                onClick={() => void flushSave(chapterDoc, true)}
-                className="rounded-md bg-amber-700 px-2.5 py-1 font-medium text-white hover:bg-amber-800"
+                onClick={() => setActiveView("inbox")}
+                className={cn(
+                  "inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition",
+                  activeView === "inbox"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-600 hover:bg-stone-200/70"
+                )}
               >
-                强制覆盖保存
+                <Inbox className="h-3.5 w-3.5" />
+                <span>收件箱</span>
+                {pendingProposals.length > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-semibold text-white">
+                    {pendingProposals.length}
+                  </span>
+                )}
               </button>
             </div>
-          </div>
+
+            <div className="flex-1 overflow-y-auto px-2.5 py-3">
+              {(novelConfig?.volumes ?? []).map((vol, volIdx) => (
+                <div key={vol.id} className="mb-4">
+                  <div className="mb-1.5 flex items-center justify-between px-2">
+                    <span className="truncate text-xs font-semibold tracking-wide text-stone-500">
+                      {vol.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateChapter(volIdx)}
+                      title="在此卷末尾新建章节"
+                      className="rounded p-0.5 text-stone-400 transition hover:bg-stone-200 hover:text-stone-900"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <ul className="space-y-0.5">
+                    {vol.chapters.map((chId) => {
+                      const summary = chapterSummaries[chId];
+                      const globalIdx = chapterGlobalIndex.get(chId) ?? 0;
+                      const statusInfo =
+                        STATUS_LABELS[summary?.status ?? "outline"] ??
+                        STATUS_LABELS.draft;
+                      const isSelected =
+                        activeView === "studio" && selectedChapterId === chId;
+
+                      return (
+                        <li key={chId}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedChapterId(chId);
+                              setActiveView("studio");
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition",
+                              isSelected
+                                ? "bg-white font-medium text-stone-950 shadow-xs ring-1 ring-stone-200"
+                                : "text-stone-700 hover:bg-stone-200/50"
+                            )}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] text-stone-400">
+                                {formatChapterOrder(
+                                  globalIdx,
+                                  novelConfig?.default_language ?? "zh"
+                                )}
+                                <span className="ml-1.5 font-mono text-[10px]">
+                                  {chId}
+                                </span>
+                              </div>
+                              <div className="truncate text-xs font-medium">
+                                {summary?.title || "未命名章节"}
+                              </div>
+                            </div>
+                            <span
+                              className={cn(
+                                "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                                statusInfo.badge
+                              )}
+                            >
+                              {statusInfo.label}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </aside>
         )}
 
-        {/* 编辑器画布 */}
-        <div className="flex-1 overflow-y-auto px-6 py-10">
-          {chapterDoc ? (
-            <div className="mx-auto max-w-[44rem]">
-              <NovelEditor
-                documentKey={`${chapterDoc.id}:${chapterDoc.reloadCounter}`}
-                markdownBody={chapterDoc.body}
-                language={activeLanguage}
-                onChange={handleBodyChange}
-                onCompositionChange={(composing) => {
-                  isComposingRef.current = composing;
+        {/* 主内容切换：InboxView 或 StudioView 编辑器+右抽屉 */}
+        {activeView === "inbox" ? (
+          <div className="flex min-w-0 flex-1 flex-col">
+            {!leftSidebarOpen && (
+              <div className="flex h-11 items-center gap-2 border-b border-stone-200 bg-white px-4">
+                <button
+                  type="button"
+                  onClick={toggleLeftSidebar}
+                  className="rounded-md p-1 text-stone-500 hover:bg-stone-100"
+                >
+                  <PanelLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("studio")}
+                  className="text-xs font-medium text-stone-600 hover:text-stone-900"
+                >
+                  ← 返回写作台
+                </button>
+              </div>
+            )}
+            <InboxView
+              pendingProposalPaths={pendingProposals}
+              fsRefreshTick={fsRefreshTick}
+              onVaultMutated={handleVaultMutatedFromInbox}
+              onJumpToChapterReview={handleJumpToChapterReview}
+            />
+          </div>
+        ) : (
+          <>
+            {/* 中栏：沉浸式写作主区 */}
+            <div className="flex min-w-0 flex-1 flex-col bg-white">
+              {/* 顶部细状态栏 */}
+              <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-stone-200/80 px-4">
+                <div className="flex min-w-0 items-center gap-2">
+                  {!leftSidebarOpen && (
+                    <button
+                      type="button"
+                      onClick={toggleLeftSidebar}
+                      title="展开目录栏"
+                      className="rounded-md p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                    >
+                      <PanelLeft className="h-4 w-4" />
+                    </button>
+                  )}
+                  {chapterDoc && (
+                    <>
+                      <span className="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 font-mono text-xs text-stone-500">
+                        {chapterDoc.id}
+                      </span>
+                      <input
+                        type="text"
+                        value={chapterDoc.frontmatter.title}
+                        onChange={(e) => handleMetaUpdate({ title: e.target.value })}
+                        aria-label="章节标题"
+                        className="min-w-0 bg-transparent text-sm font-semibold text-stone-900 focus:outline-none"
+                      />
+                      <select
+                        value={chapterDoc.frontmatter.status}
+                        onChange={(e) =>
+                          handleMetaUpdate({
+                            status: e.target.value as ChapterStatus,
+                          })
+                        }
+                        aria-label="章节状态"
+                        className="rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-xs text-stone-700 focus:border-stone-400 focus:outline-none"
+                      >
+                        <option value="outline">大纲</option>
+                        <option value="draft">草稿</option>
+                        <option value="revising">精修</option>
+                        <option value="final">定稿</option>
+                      </select>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2.5 text-xs">
+                  {/* 精准双语双口径字数统计（悬停展开网文口径） */}
+                  {chapterDoc && (
+                    <div
+                      title={`核心字词 ${wordStats.coreTotal.toLocaleString()}（汉字 ${wordStats.hanzi.toLocaleString()} + 英文词 ${wordStats.latinWords.toLocaleString()}） | 含标点 ${wordStats.netChars.toLocaleString()}（网文口径，标点符号 ${wordStats.punctuation.toLocaleString()}）`}
+                      className="cursor-help rounded-md bg-stone-100/80 px-2 py-1 font-mono text-[11px] text-stone-600"
+                    >
+                      {activeLanguage === "zh"
+                        ? `${wordStats.coreTotal.toLocaleString()} 字`
+                        : `${wordStats.coreTotal.toLocaleString()} words`}
+                    </div>
+                  )}
+
+                  {/* ZH/EN 排版切换 */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLanguageOverride(activeLanguage === "zh" ? "en" : "zh")
+                    }
+                    className="rounded-md border border-stone-200 px-2 py-1 font-mono text-[11px] text-stone-600 transition hover:bg-stone-100"
+                    title="切换中英文视图排版"
+                  >
+                    {activeLanguage.toUpperCase()}
+                  </button>
+
+                  {/* 一键复制网文发布稿 */}
+                  {chapterDoc && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPublishExport()}
+                      title="复制剥离 Markdown 并自动补齐两个全角空格缩进的网文发布纯文本"
+                      className="inline-flex items-center gap-1 rounded-md border border-stone-200 px-2 py-1 text-[11px] font-medium text-stone-700 transition hover:bg-stone-100"
+                    >
+                      {exportCopied ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          <span className="text-emerald-700">已复制</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5 text-stone-500" />
+                          <span>复制发布稿</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {/* 保存状态指示 */}
+                  <SaveStatusBadge state={saveState} error={saveError} />
+
+                  {/* 收件箱快捷入口 */}
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("inbox")}
+                    className="relative inline-flex items-center gap-1 rounded-md border border-stone-200 px-2 py-1 text-stone-700 transition hover:bg-stone-100"
+                    title="打开清样收件箱审阅 AI 提案"
+                  >
+                    <Inbox className="h-3.5 w-3.5" />
+                    {pendingProposals.length > 0 && (
+                      <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-semibold text-white">
+                        {pendingProposals.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleRightSidebar}
+                    title="切换右侧辅助抽屉"
+                    className="rounded-md p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                  >
+                    <PanelRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </header>
+
+              {/* 定稿快捷同步提醒条 */}
+              {showFinalSyncPrompt && chapterDoc && (
+                <div className="flex items-center justify-between border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
+                  <span>
+                    本章已切换为<strong>定稿</strong>，建议交由外部 Agent 提取分章快照与伏笔变更。
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyFinalSyncPrompt()}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 font-medium text-white hover:bg-emerald-800"
+                    >
+                      {finalSyncCopied ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          已复制 sync-state 指令
+                        </>
+                      ) : (
+                        <>
+                          <ClipboardCopy className="h-3.5 w-3.5" />
+                          复制定稿同步指令
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFinalSyncPrompt(false)}
+                      className="text-emerald-700 hover:underline"
+                    >
+                      关闭
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 外部修改冲突非阻塞提示条 */}
+              {externalConflictNotice && chapterDoc && (
+                <div className="flex items-center justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      磁盘文件 <code className="font-mono">{chapterDoc.relPath}</code>{" "}
+                      已被外部编辑器修改，当前未自动覆盖你的输入。
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadChapterById(chapterDoc.id, true)}
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100"
+                    >
+                      <FolderSync className="h-3.5 w-3.5" />
+                      以磁盘为准重载
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void flushSave(chapterDoc, true)}
+                      className="rounded-md bg-amber-700 px-2.5 py-1 font-medium text-white hover:bg-amber-800"
+                    >
+                      强制覆盖保存
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {quoteToast && (
+                <div className="border-b border-stone-200 bg-stone-50 px-4 py-1.5 text-center text-xs text-stone-600">
+                  {quoteToast}
+                </div>
+              )}
+
+              {/* 编辑器画布 */}
+              <div className="flex-1 overflow-y-auto px-6 py-10">
+                {chapterDoc ? (
+                  <div className="mx-auto max-w-[44rem]">
+                    <NovelEditor
+                      documentKey={`${chapterDoc.id}:${chapterDoc.reloadCounter}`}
+                      markdownBody={chapterDoc.body}
+                      language={activeLanguage}
+                      highlightQuote={quoteJump}
+                      onChange={handleBodyChange}
+                      onCompositionChange={(composing) => {
+                        isComposingRef.current = composing;
+                      }}
+                      onQuoteJumpResult={(found) => {
+                        if (!found) {
+                          setQuoteToast("未在当前正文中找到精确匹配的摘录句子（可能已被修改）。");
+                          window.setTimeout(() => setQuoteToast(null), 3000);
+                        }
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className="flex h-full items-center justify-center text-sm text-stone-400">
+                    从左侧选择一个章节，或点击卷标题旁的 + 创建新章节。
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 右栏：蓝图 / 伏笔 / 批注 / AI 桥接四标签抽屉 */}
+            {rightSidebarOpen && (
+              <RightStudioDrawer
+                chapterId={chapterDoc?.id ?? null}
+                chapterTitle={chapterDoc?.frontmatter.title ?? ""}
+                chapterOrderLabel={currentOrderLabel}
+                chapterBaseSha256={chapterDoc?.baseSha256 ?? ""}
+                novelConfig={novelConfig}
+                pendingProposalPaths={pendingProposals}
+                fsRefreshTick={fsRefreshTick}
+                onEnsureChapterSaved={ensureCurrentChapterSaved}
+                onJumpToQuote={(quote) =>
+                  setQuoteJump({ text: quote, nonce: Date.now() })
+                }
+                onProposalsChanged={() => {
+                  setFsRefreshTick((n) => n + 1);
+                  void refreshPendingProposals();
+                  void refreshGitStatus();
                 }}
               />
-            </div>
-          ) : (
-            <div className="flex h-full items-center justify-center text-sm text-stone-400">
-              从左侧选择一个章节，或点击卷标题旁的 + 创建新章节。
-            </div>
-          )}
-        </div>
+            )}
+          </>
+        )}
       </div>
 
-      {/* 右栏：待审提案实时监听预览（Phase 3 将在此扩展蓝图/伏笔/批注与双层 Diff） */}
-      {rightSidebarOpen && (
-        <aside className="flex w-72 shrink-0 flex-col border-l border-stone-200 bg-stone-50/80 p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-xs font-semibold tracking-wide text-stone-600">
-              待审清样（proposals/）
-            </h2>
-            <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[11px] font-medium text-stone-700">
-              {pendingProposals.length}
-            </span>
-          </div>
-          {pendingProposals.length === 0 ? (
-            <p className="text-xs leading-relaxed text-stone-400">
-              当前暂无待审提案。当外部 AI 引擎向{" "}
-              <code className="font-mono">proposals/</code>{" "}
-              写入新文件时，这里会毫秒级实时刷新。
-            </p>
+      {/* 底部细状态栏：Git 指示灯 + 一键本地 Checkpoint 存档点 */}
+      <footer className="flex h-9 shrink-0 items-center justify-between border-t border-stone-200 bg-stone-100/90 px-4 text-[11px] text-stone-600">
+        <div className="flex items-center gap-3">
+          {gitStatus?.initialized ? (
+            <>
+              <span className="inline-flex items-center gap-1 font-mono text-stone-700">
+                <GitBranch className="h-3.5 w-3.5 text-stone-500" />
+                {gitStatus.branch || "main"}
+              </span>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1.5",
+                  gitStatus.dirty_count > 0 ? "text-amber-700" : "text-emerald-700"
+                )}
+              >
+                <span
+                  className={cn(
+                    "h-2 w-2 rounded-full",
+                    gitStatus.dirty_count > 0 ? "bg-amber-500" : "bg-emerald-500"
+                  )}
+                />
+                {gitStatus.dirty_count > 0
+                  ? `${gitStatus.dirty_count} 项未存档变更`
+                  : "工作区已全部存档"}
+              </span>
+            </>
           ) : (
-            <ul className="space-y-1.5">
-              {pendingProposals.map((rel) => (
-                <li
-                  key={rel}
-                  className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 font-mono text-[11px] text-stone-700"
-                >
-                  {rel.replace(/^proposals\//, "")}
-                </li>
-              ))}
-            </ul>
+            <span className="text-stone-400">Git 未初始化（本地纯文件夹模式）</span>
           )}
-        </aside>
-      )}
+          {gitFeedback && <span className="text-stone-700">{gitFeedback}</span>}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {gitStatus?.initialized && checkpointOpen ? (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={checkpointMsg}
+                onChange={(e) => setCheckpointMsg(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleCreateCheckpoint();
+                  if (e.key === "Escape") setCheckpointOpen(false);
+                }}
+                placeholder="存档说明（留空自动生成）"
+                className="w-56 rounded border border-stone-300 bg-white px-2 py-0.5 text-[11px] text-stone-800 focus:border-stone-500 focus:outline-none"
+                autoFocus
+              />
+              <button
+                type="button"
+                disabled={checkpointBusy}
+                onClick={() => void handleCreateCheckpoint()}
+                className="rounded bg-stone-900 px-2 py-0.5 font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+              >
+                {checkpointBusy ? "提交中…" : "确认存档"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckpointOpen(false)}
+                className="px-1 text-stone-500 hover:text-stone-800"
+              >
+                取消
+              </button>
+            </div>
+          ) : (
+            gitStatus?.initialized && (
+              <button
+                type="button"
+                disabled={gitStatus.dirty_count === 0}
+                onClick={() => setCheckpointOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2.5 py-0.5 font-medium text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <GitCommitHorizontal className="h-3.5 w-3.5" />
+                保存本地存档点
+              </button>
+            )
+          )}
+        </div>
+      </footer>
     </div>
   );
 }
