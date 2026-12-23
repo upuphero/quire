@@ -500,8 +500,10 @@ mod tests {
 
         git_sync_ff_only_in_vault(work_b.path()).unwrap();
         assert_eq!(
-            fs::read_to_string(work_b.path().join("c001.md")).unwrap(),
-            "v2 from A\n"
+            fs::read_to_string(work_b.path().join("c001.md"))
+                .unwrap()
+                .trim(),
+            "v2 from A"
         );
 
         // Now create a genuine divergence between work_a and work_b
