@@ -1,0 +1,109 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface VaultInfo {
+  path: string;
+  name: string;
+}
+
+export interface FileWithHash {
+  rel_path: string;
+  content: string;
+  sha256: string;
+}
+
+export interface WriteResult {
+  rel_path: string;
+  sha256: string;
+}
+
+export interface VaultFileEntry {
+  rel_path: string;
+  name: string;
+  is_dir: boolean;
+  modified_ms: number;
+}
+
+export interface FsChangedPayload {
+  paths: string[];
+}
+
+export interface TauriCommandError {
+  code: "CONFLICT" | "NOT_FOUND" | "SANDBOX_ERROR" | "IO_ERROR" | "WATCHER_ERROR" | "DIALOG_ERROR" | string;
+  message: string;
+  current_sha256?: string | null;
+  expected_sha256?: string | null;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function isConflictError(err: unknown): err is TauriCommandError {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === "CONFLICT"
+  );
+}
+
+export async function getRecentVaults(): Promise<VaultInfo[]> {
+  return invoke<VaultInfo[]>("get_recent_vaults");
+}
+
+export async function getActiveVault(): Promise<VaultInfo | null> {
+  return invoke<VaultInfo | null>("get_active_vault");
+}
+
+export async function openVaultPath(
+  vaultPath: string,
+  initTemplate = false
+): Promise<VaultInfo> {
+  return invoke<VaultInfo>("open_vault_path", {
+    vaultPath,
+    initTemplate,
+  });
+}
+
+export async function pickOrInitVault(initTemplate = false): Promise<VaultInfo | null> {
+  return invoke<VaultInfo | null>("pick_or_init_vault", { initTemplate });
+}
+
+export async function listVaultFiles(subdir?: string): Promise<VaultFileEntry[]> {
+  return invoke<VaultFileEntry[]>("list_vault_files", { subdir: subdir ?? null });
+}
+
+export async function readTextWithHash(relPath: string): Promise<FileWithHash> {
+  return invoke<FileWithHash>("read_text_with_hash", { relPath });
+}
+
+export async function atomicWriteText(
+  relPath: string,
+  content: string,
+  expectedSha256?: string
+): Promise<WriteResult> {
+  return invoke<WriteResult>("atomic_write_text", {
+    relPath,
+    content,
+    expectedSha256: expectedSha256 ?? null,
+  });
+}
+
+export async function archiveProposal(
+  proposalRelPath: string,
+  updatedContent?: string
+): Promise<string> {
+  return invoke<string>("archive_proposal", {
+    proposalRelPath,
+    updatedContent: updatedContent ?? null,
+  });
+}
+
+export async function listenVaultFsChanges(
+  handler: (payload: FsChangedPayload) => void
+): Promise<UnlistenFn> {
+  return listen<FsChangedPayload>("novel://fs-changed", (event) => {
+    handler(event.payload);
+  });
+}

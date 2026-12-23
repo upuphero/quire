@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+}
+
+/* 沉浸小说排版：中文模式（纯 CSS 视觉缩进，磁盘 Markdown 保持零缩进） */
+.prose-zh .ProseMirror {
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  font-size: 1.075rem;
+  line-height: 1.95;
+  color: #1c1917;
+  font-feature-settings: "halt" 1;
+}
+
+.prose-zh .ProseMirror p {
+  text-indent: 2em;
+  margin-bottom: 0.65em;
+}
+
+.prose-zh .ProseMirror blockquote p {
+  text-indent: 0;
+}
+
+/* 沉浸小说排版：英文模式 */
+.prose-en .ProseMirror {
+  font-family: Georgia, "Charter", "Times New Roman", serif;
+  font-size: 1.0625rem;
+  line-height: 1.78;
+  color: #1c1917;
+}
+
+.prose-en .ProseMirror p {
+  text-indent: 0;
+  margin-bottom: 1.15em;
+}
+
+/* 通用编辑器样式 */
+.ProseMirror {
+  outline: none;
+  min-height: 62vh;
+}
+
+.ProseMirror h2 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  margin-top: 1.6em;
+  margin-bottom: 0.7em;
+  text-indent: 0;
+}
+
+.ProseMirror h3 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin-top: 1.3em;
+  margin-bottom: 0.55em;
+  text-indent: 0;
+}
+
+.ProseMirror blockquote {
+  border-left: 3px solid #d6d3d1;
+  padding-left: 1rem;
+  margin: 1rem 0;
+  color: #57534e;
+  font-style: italic;
+}
+
+.ProseMirror hr {
+  border: none;
+  border-top: 1px solid #d6d3d1;
+  margin: 2rem auto;
+  width: 35%;
+}
+
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #a8a29e;
+  pointer-events: none;
+  height: 0;
+  text-indent: 0;
+}
