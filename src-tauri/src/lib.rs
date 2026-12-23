@@ -9,8 +9,8 @@ use crate::fs_atomic::{
     WriteResult,
 };
 use crate::git_ops::{
-    git_checkpoint_in_vault, git_status_in_vault, open_external_in_vault, CheckpointResult,
-    GitError, GitStatusInfo,
+    git_checkpoint_in_vault, git_status_in_vault, git_sync_ff_only_in_vault,
+    open_external_in_vault, CheckpointResult, GitError, GitStatusInfo, GitSyncResult,
 };
 use crate::path_sandbox::{validate_vault_root, SandboxError};
 use crate::watcher::VaultWatcher;
@@ -103,6 +103,8 @@ impl From<GitError> for CommandError {
         let code = match err {
             GitError::NotInitialized => "GIT_NOT_INITIALIZED",
             GitError::NothingToCommit => "GIT_CLEAN",
+            GitError::TimedOut(_) => "GIT_TIMEOUT",
+            GitError::Diverged(_) => "GIT_DIVERGED",
             GitError::Spawn(_) | GitError::CommandFailed(_) => "GIT_ERROR",
         };
         Self {
@@ -345,6 +347,20 @@ fn git_create_checkpoint(
 }
 
 #[tauri::command]
+async fn git_sync_ff_only(state: State<'_, AppState>) -> Result<GitSyncResult, CommandError> {
+    let root = current_vault_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || git_sync_ff_only_in_vault(&root))
+        .await
+        .map_err(|e| CommandError {
+            code: "GIT_ERROR".into(),
+            message: format!("Sync task failed: {e}"),
+            current_sha256: None,
+            expected_sha256: None,
+        })?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 fn open_in_external(
     state: State<'_, AppState>,
     target: String,
@@ -375,6 +391,7 @@ pub fn run() {
             archive_proposal,
             git_get_status,
             git_create_checkpoint,
+            git_sync_ff_only,
             open_in_external,
         ])
         .run(tauri::generate_context!())

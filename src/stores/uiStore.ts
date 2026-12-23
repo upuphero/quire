@@ -9,7 +9,7 @@ export interface ChapterMetaSummary {
   language?: NovelLanguage;
 }
 
-export type ActiveWorkbenchView = "studio" | "inbox";
+export type ActiveWorkbenchView = "studio" | "inbox" | "bible";
 export type RightDrawerTab = "blueprint" | "foreshadow" | "reviews" | "agent";
 
 const AGENT_CMD_STORAGE_KEY = "quire.customAgentCmd";

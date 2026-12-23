@@ -173,3 +173,40 @@ export const statePatchPayloadSchema = z.object({
 });
 
 export type StatePatchPayload = z.infer<typeof statePatchPayloadSchema>;
+
+// ---------------------------------------------------------------------------
+// Phase 5 Schemas: Character Cards
+// ---------------------------------------------------------------------------
+
+export const characterRoleSchema = z.enum([
+  "protagonist",
+  "deuteragonist",
+  "antagonist",
+  "supporting",
+]);
+export type CharacterRole = z.infer<typeof characterRoleSchema>;
+
+export const characterInitialStateSchema = z
+  .object({
+    location: z.string().default(""),
+    status: z.string().default(""),
+    inventory: z.array(z.string()).default([]),
+  })
+  .default({
+    location: "",
+    status: "",
+    inventory: [],
+  });
+
+export const characterCardFrontmatterSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    aliases: z.array(z.string()).default([]),
+    role: characterRoleSchema.default("supporting"),
+    initial_state: characterInitialStateSchema,
+  })
+  .passthrough();
+
+export type CharacterCardFrontmatter = z.infer<typeof characterCardFrontmatterSchema>;
+

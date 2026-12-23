@@ -2,13 +2,18 @@ import { isMap, isSeq, parse, parseDocument, stringify } from "yaml";
 import {
   bannedPhrasesSchema,
   blueprintSchema,
+  characterCardFrontmatterSchema,
   chapterFrontmatterSchema,
+  chapterSnapshotSchema,
   foreshadowingFileSchema,
+  foreshadowItemSchema,
   novelConfigSchema,
   proposalMetaSchema,
   statePatchPayloadSchema,
   type ChapterBlueprint,
   type ChapterFrontmatter,
+  type ChapterSnapshot,
+  type CharacterCardFrontmatter,
   type ForeshadowItem,
   type NovelConfig,
   type ProposalMeta,
@@ -389,4 +394,247 @@ export function applyStatePatchToVaultDocs(
     foreshadowingChanged: true,
     updatedForeshadowingYaml: doc.toString({ lineWidth: 0 }),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 Helpers: Drag-Reorder, Soft-Archive, Character Cards, Foreshadowing CRUD
+// ---------------------------------------------------------------------------
+
+/**
+ * Reorder a chapter within the same volume or across volumes in `novel.config.yaml`
+ * while preserving YAML comments and immutable chapter IDs.
+ */
+export function reorderChapterInConfigYaml(
+  configYaml: string,
+  fromVolIdx: number,
+  fromChapterId: string,
+  toVolIdx: number,
+  toIndex: number
+): string {
+  const doc = parseDocument(configYaml);
+  const volumesNode = doc.get("volumes");
+  if (!isSeq(volumesNode)) return configYaml;
+
+  const fromVol = volumesNode.items[fromVolIdx];
+  const toVol = volumesNode.items[toVolIdx];
+  if (!isMap(fromVol) || !isMap(toVol)) return configYaml;
+
+  const fromSeq = fromVol.get("chapters");
+  const toSeq = toVol.get("chapters");
+  if (!isSeq(fromSeq)) return configYaml;
+
+  const srcIdx = fromSeq.items.findIndex((item) => {
+    const val =
+      item && typeof item === "object" && "value" in item
+        ? String((item as { value: unknown }).value)
+        : String(item);
+    return val === fromChapterId;
+  });
+  if (srcIdx === -1) return configYaml;
+
+  const [movedNode] = fromSeq.items.splice(srcIdx, 1);
+
+  if (isSeq(toSeq)) {
+    let clampedIndex = Math.max(0, Math.min(toIndex, toSeq.items.length));
+    if (fromVolIdx === toVolIdx && srcIdx < toIndex) {
+      clampedIndex = Math.max(0, Math.min(toIndex - 1, toSeq.items.length));
+    }
+    toSeq.items.splice(clampedIndex, 0, movedNode);
+  } else {
+    toVol.set("chapters", [fromChapterId]);
+  }
+
+  return doc.toString({ lineWidth: 0 });
+}
+
+/**
+ * Soft-archive a chapter: remove it from `volumes[].chapters` and record it in
+ * `archived_chapters` without deleting any files from disk.
+ */
+export function archiveChapterInConfigYaml(
+  configYaml: string,
+  volumeIndex: number,
+  chapterId: string
+): string {
+  const doc = parseDocument(configYaml);
+  const volumesNode = doc.get("volumes");
+  if (isSeq(volumesNode)) {
+    const vol = volumesNode.items[volumeIndex];
+    if (isMap(vol)) {
+      const chSeq = vol.get("chapters");
+      if (isSeq(chSeq)) {
+        const idx = chSeq.items.findIndex((item) => {
+          const val =
+            item && typeof item === "object" && "value" in item
+              ? String((item as { value: unknown }).value)
+              : String(item);
+          return val === chapterId;
+        });
+        if (idx !== -1) chSeq.items.splice(idx, 1);
+      }
+    }
+  }
+
+  const archived = doc.get("archived_chapters");
+  if (isSeq(archived)) {
+    const exists = archived.items.some((item) => {
+      const val =
+        item && typeof item === "object" && "value" in item
+          ? String((item as { value: unknown }).value)
+          : String(item);
+      return val === chapterId;
+    });
+    if (!exists) archived.add(chapterId);
+  } else {
+    doc.set("archived_chapters", [chapterId]);
+  }
+
+  return doc.toString({ lineWidth: 0 });
+}
+
+/**
+ * Restore a soft-archived chapter back to the end of `targetVolumeIndex`.
+ */
+export function restoreArchivedChapterInConfigYaml(
+  configYaml: string,
+  chapterId: string,
+  targetVolumeIndex = 0
+): string {
+  const doc = parseDocument(configYaml);
+  const archived = doc.get("archived_chapters");
+  if (isSeq(archived)) {
+    const idx = archived.items.findIndex((item) => {
+      const val =
+        item && typeof item === "object" && "value" in item
+          ? String((item as { value: unknown }).value)
+          : String(item);
+      return val === chapterId;
+    });
+    if (idx !== -1) archived.items.splice(idx, 1);
+  }
+
+  const volumesNode = doc.get("volumes");
+  if (isSeq(volumesNode)) {
+    const vol = volumesNode.items[targetVolumeIndex] ?? volumesNode.items[0];
+    if (isMap(vol)) {
+      const chSeq = vol.get("chapters");
+      if (isSeq(chSeq)) {
+        const exists = chSeq.items.some((item) => {
+          const val =
+            item && typeof item === "object" && "value" in item
+              ? String((item as { value: unknown }).value)
+              : String(item);
+          return val === chapterId;
+        });
+        if (!exists) chSeq.add(chapterId);
+      } else {
+        vol.set("chapters", [chapterId]);
+      }
+    }
+  }
+
+  return doc.toString({ lineWidth: 0 });
+}
+
+export interface ParsedCharacterCard {
+  rawFrontmatter: string | null;
+  frontmatter: CharacterCardFrontmatter;
+  body: string;
+}
+
+export function parseCharacterCard(
+  markdown: string,
+  fallbackId: string
+): ParsedCharacterCard {
+  const { rawFrontmatter, data, body } = splitFrontmatter(markdown);
+  const frontmatter = characterCardFrontmatterSchema.parse({
+    id: fallbackId,
+    name: fallbackId,
+    ...data,
+  });
+  return { rawFrontmatter, frontmatter, body };
+}
+
+export function mergeCharacterCard(
+  rawFrontmatter: string | null,
+  frontmatter: CharacterCardFrontmatter,
+  body: string
+): string {
+  const validated = characterCardFrontmatterSchema.parse(frontmatter);
+  const doc = rawFrontmatter ? parseDocument(rawFrontmatter) : parseDocument("{}\n");
+  for (const [key, value] of Object.entries(validated)) {
+    if (value === undefined) continue;
+    doc.set(key, value);
+  }
+  const fm = doc.toString({ lineWidth: 0 }).trimEnd();
+  const cleanBody = body.replace(/\r\n/g, "\n").replace(/\n+$/g, "");
+  return cleanBody ? `---\n${fm}\n---\n\n${cleanBody}\n` : `---\n${fm}\n---\n`;
+}
+
+export function parseSnapshotYaml(yamlText: string): ChapterSnapshot {
+  const raw = parse(yamlText);
+  return chapterSnapshotSchema.parse(raw ?? {});
+}
+
+export function upsertForeshadowItemYaml(
+  existingYaml: string | null,
+  item: ForeshadowItem
+): string {
+  const validated = foreshadowItemSchema.parse(item);
+  const doc = existingYaml
+    ? parseDocument(existingYaml)
+    : parseDocument("items: []\n");
+  let itemsSeq = doc.get("items");
+  if (!isSeq(itemsSeq)) {
+    doc.set("items", []);
+    itemsSeq = doc.get("items");
+  }
+  if (isSeq(itemsSeq)) {
+    const existingIdx = itemsSeq.items.findIndex(
+      (node) => isMap(node) && String(node.get("id") ?? "") === validated.id
+    );
+    if (existingIdx !== -1) {
+      const targetNode = itemsSeq.items[existingIdx];
+      if (isMap(targetNode)) {
+        targetNode.set("title", validated.title);
+        targetNode.set("planted_chapter", validated.planted_chapter);
+        if (validated.target_window !== undefined) {
+          targetNode.set("target_window", validated.target_window);
+        }
+        if (validated.target_chapter !== undefined) {
+          targetNode.set("target_chapter", validated.target_chapter);
+        }
+        targetNode.set("status", validated.status);
+        targetNode.set("importance", validated.importance);
+        targetNode.set("description", validated.description);
+        targetNode.set("history", validated.history);
+      }
+    } else {
+      itemsSeq.add(doc.createNode(validated));
+    }
+  }
+  return doc.toString({ lineWidth: 0 });
+}
+
+export function removeBannedPhraseYaml(
+  existingYaml: string | null,
+  phrase: string
+): { updatedYaml: string; phrases: string[] } {
+  const current = existingYaml ? parseBannedPhrasesYaml(existingYaml) : [];
+  const next = current.filter((p) => p !== phrase);
+  const doc = existingYaml ? parseDocument(existingYaml) : parseDocument("phrases: []\n");
+  const seq = doc.get("phrases");
+  if (isSeq(seq)) {
+    const idx = seq.items.findIndex((item) => {
+      const val =
+        item && typeof item === "object" && "value" in item
+          ? String((item as { value: unknown }).value)
+          : String(item);
+      return val === phrase;
+    });
+    if (idx !== -1) seq.items.splice(idx, 1);
+  } else {
+    doc.set("phrases", next);
+  }
+  return { updatedYaml: doc.toString({ lineWidth: 0 }), phrases: next };
 }

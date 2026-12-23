@@ -34,11 +34,17 @@ export interface GitStatusInfo {
   dirty_count: number;
   ahead: number;
   behind: number;
+  has_upstream: boolean;
 }
 
 export interface CheckpointResult {
   commit_hash: string;
   message: string;
+}
+
+export interface GitSyncResult {
+  pulled: string;
+  pushed: string;
 }
 
 export type ExternalTarget = "terminal" | "folder" | "agent";
@@ -121,6 +127,10 @@ export async function gitGetStatus(): Promise<GitStatusInfo> {
 
 export async function gitCreateCheckpoint(message: string): Promise<CheckpointResult> {
   return invoke<CheckpointResult>("git_create_checkpoint", { message });
+}
+
+export async function gitSyncFfOnly(): Promise<GitSyncResult> {
+  return invoke<GitSyncResult>("git_sync_ff_only");
 }
 
 export async function openInExternal(
