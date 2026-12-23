@@ -1,12 +1,14 @@
-import { BookOpen, FolderOpen, FolderPlus, History } from "lucide-react";
+import { ArrowUpRight, BookOpen, FolderOpen, FolderPlus, History } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   getRecentVaults,
   isTauriRuntime,
+  openReleaseUrl,
   openVaultPath,
   pickOrInitVault,
   type VaultInfo,
 } from "@/lib/tauriApi";
+import { useUiStore } from "@/stores/uiStore";
 
 interface WelcomeVaultViewProps {
   onVaultMounted: (vault: VaultInfo) => void;
@@ -17,6 +19,8 @@ export function WelcomeVaultView({ onVaultMounted }: WelcomeVaultViewProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inTauri = isTauriRuntime();
+  const appVersion = useUiStore((s) => s.appVersion);
+  const updateInfo = useUiStore((s) => s.updateInfo);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -64,16 +68,34 @@ export function WelcomeVaultView({ onVaultMounted }: WelcomeVaultViewProps) {
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-6 py-12 text-stone-900">
       <div className="w-full max-w-xl rounded-2xl border border-stone-200 bg-white p-8 shadow-sm">
-        <div className="mb-8 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-stone-900 text-amber-100">
-            <BookOpen className="h-5 w-5" />
+        <div className="mb-8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-stone-900 text-amber-100">
+              <BookOpen className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-2xl font-semibold tracking-tight">Quire · 书帖</h1>
+                <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-500">
+                  v{appVersion}
+                </span>
+              </div>
+              <p className="text-sm text-stone-500">
+                本地优先、纯文本与 Git 驱动的长篇小说创作工作台
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Quire · 书帖</h1>
-            <p className="text-sm text-stone-500">
-              本地优先、纯文本与 Git 驱动的长篇小说创作工作台
-            </p>
-          </div>
+
+          {updateInfo?.hasUpdate && (
+            <button
+              type="button"
+              onClick={() => void openReleaseUrl(updateInfo.releaseUrl)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900 transition hover:bg-amber-100"
+            >
+              <span>发现新版本 v{updateInfo.latestVersion}</span>
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         {!inTauri && (

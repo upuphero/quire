@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -141,6 +142,23 @@ export async function openInExternal(
     target,
     customCmd: customCmd ?? null,
   });
+}
+
+export async function openReleaseUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  return invoke<void>("open_release_url", { url });
+}
+
+export async function getCurrentAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return "0.1.0";
+  try {
+    return await getVersion();
+  } catch {
+    return "0.1.0";
+  }
 }
 
 export async function listenVaultFsChanges(

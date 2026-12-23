@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { ChapterStatus, NovelConfig, NovelLanguage } from "@/lib/schemas";
 import type { VaultInfo } from "@/lib/tauriApi";
+import type { UpdateCheckResult } from "@/lib/updater";
 
 export interface ChapterMetaSummary {
   id: string;
@@ -36,6 +37,8 @@ interface UiState {
   languageOverride: NovelLanguage | null;
   pendingProposals: string[];
   customAgentCmd: string;
+  appVersion: string;
+  updateInfo: UpdateCheckResult | null;
 
   setVault: (vault: VaultInfo | null) => void;
   setActiveView: (view: ActiveWorkbenchView) => void;
@@ -50,6 +53,8 @@ interface UiState {
   setLanguageOverride: (lang: NovelLanguage | null) => void;
   setPendingProposals: (paths: string[]) => void;
   setCustomAgentCmd: (cmd: string) => void;
+  setAppVersion: (version: string) => void;
+  setUpdateInfo: (info: UpdateCheckResult | null) => void;
   resetVaultState: () => void;
 }
 
@@ -67,6 +72,8 @@ export const useUiStore = create<UiState>((set) => ({
   languageOverride: null,
   pendingProposals: [],
   customAgentCmd: typeof window !== "undefined" ? loadSavedAgentCmd() : "agy",
+  appVersion: "0.1.0",
+  updateInfo: null,
 
   setVault: (vault) => set({ activeVault: vault }),
   setActiveView: (activeView) => set({ activeView }),
@@ -95,6 +102,8 @@ export const useUiStore = create<UiState>((set) => ({
     }
     set({ customAgentCmd });
   },
+  setAppVersion: (appVersion) => set({ appVersion }),
+  setUpdateInfo: (updateInfo) => set({ updateInfo }),
   resetVaultState: () =>
     set({
       activeVault: null,

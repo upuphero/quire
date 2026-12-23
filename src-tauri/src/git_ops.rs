@@ -414,6 +414,43 @@ pub fn open_external_in_vault(
     }
 }
 
+const ALLOWED_RELEASE_PREFIX: &str = "https://github.com/upuphero/quire/releases";
+
+/// Validate and open an official Quire GitHub Releases URL in the OS default browser.
+/// Strictly restricted to the official Releases prefix to prevent arbitrary URL execution.
+pub fn open_release_url_in_browser(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with(ALLOWED_RELEASE_PREFIX) {
+        return Err("Blocked URL: only official Quire GitHub Releases URLs are allowed".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid URL characters".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,5 +559,15 @@ mod tests {
         // Ensure repository is NOT stuck in merge/rebase state
         assert!(!work_b.path().join(".git/MERGE_HEAD").exists());
         assert!(!work_b.path().join(".git/rebase-merge").exists());
+    }
+
+    #[test]
+    fn release_url_validator_blocks_non_release_urls() {
+        assert!(open_release_url_in_browser("https://evil.example.com/payload").is_err());
+        assert!(open_release_url_in_browser("javascript:alert(1)").is_err());
+        assert!(open_release_url_in_browser(
+            "https://github.com/upuphero/quire/releases/tag/v0.1.0 & calc.exe"
+        )
+        .is_err());
     }
 }

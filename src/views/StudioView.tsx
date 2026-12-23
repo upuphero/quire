@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Archive,
   ArchiveRestore,
+  ArrowUpRight,
   BookMarked,
   BookOpen,
   Check,
@@ -39,9 +40,11 @@ import {
   isConflictError,
   listVaultFiles,
   listenVaultFsChanges,
+  openReleaseUrl,
   readTextWithHash,
   type GitStatusInfo,
 } from "@/lib/tauriApi";
+import { checkForGitHubUpdate } from "@/lib/updater";
 import { countBilingualWords } from "@/lib/wordCount";
 import {
   appendChapterToConfigYaml,
@@ -93,6 +96,8 @@ export function StudioView() {
     languageOverride,
     pendingProposals,
     customAgentCmd,
+    appVersion,
+    updateInfo,
     setActiveView,
     setNovelConfigState,
     setChapterSummaries,
@@ -104,6 +109,7 @@ export function StudioView() {
     setLanguageOverride,
     setPendingProposals,
     setCustomAgentCmd,
+    setUpdateInfo,
     resetVaultState,
   } = useUiStore();
 
@@ -138,8 +144,10 @@ export function StudioView() {
   const [gitFeedback, setGitFeedback] = useState<string | null>(null);
   const [gitFeedbackError, setGitFeedbackError] = useState(false);
 
-  // Settings modal state
+  // Settings modal & manual update check state
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckNote, setUpdateCheckNote] = useState<string | null>(null);
 
   const isDirtyRef = useRef(false);
   const isComposingRef = useRef(false);
@@ -688,6 +696,26 @@ export function StudioView() {
       setGitFeedback(formatUnknownError(err));
     } finally {
       setSyncBusy(false);
+    }
+  }
+
+  async function handleManualUpdateCheck() {
+    setCheckingUpdate(true);
+    setUpdateCheckNote(null);
+    try {
+      const info = await checkForGitHubUpdate(appVersion);
+      if (!info) {
+        setUpdateCheckNote("暂时无法连接 GitHub（离线或网络受限）。");
+      } else {
+        setUpdateInfo(info);
+        setUpdateCheckNote(
+          info.hasUpdate
+            ? `发现新版本 v${info.latestVersion}，点击即可前往下载。`
+            : `当前 v${appVersion} 已是最新版本。`
+        );
+      }
+    } finally {
+      setCheckingUpdate(false);
     }
   }
 
@@ -1314,6 +1342,18 @@ export function StudioView() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {updateInfo?.hasUpdate && (
+            <button
+              type="button"
+              onClick={() => void openReleaseUrl(updateInfo.releaseUrl)}
+              title={`点击在浏览器中打开 ${updateInfo.releaseName} 下载页`}
+              className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-900 transition hover:bg-amber-100"
+            >
+              <span>发现新版本 v{updateInfo.latestVersion} · 前往下载</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          )}
+
           {gitStatus?.initialized && checkpointOpen ? (
             <div className="flex items-center gap-1.5">
               <input
@@ -1432,6 +1472,43 @@ export function StudioView() {
                   可设为 <code className="font-mono">agy</code>、<code className="font-mono">dsh</code>、
                   <code className="font-mono">cursor</code> 或任意本地 CLI 命令，macOS 下已自动补齐 Homebrew/用户 PATH。
                 </p>
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-stone-600">
+                  版本与更新检查
+                </label>
+                <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-3 py-2">
+                  <div>
+                    <span className="font-mono font-semibold text-stone-800">
+                      Quire v{appVersion}
+                    </span>
+                    {updateCheckNote && (
+                      <div className="mt-0.5 text-[11px] text-stone-500">
+                        {updateCheckNote}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {updateInfo?.hasUpdate && (
+                      <button
+                        type="button"
+                        onClick={() => void openReleaseUrl(updateInfo.releaseUrl)}
+                        className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-700"
+                      >
+                        下载 v{updateInfo.latestVersion}
+                        <ArrowUpRight className="h-3 w-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={checkingUpdate}
+                      onClick={() => void handleManualUpdateCheck()}
+                      className="rounded-md border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      {checkingUpdate ? "检查中…" : "检查更新"}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
             <div className="mt-5 flex justify-end">

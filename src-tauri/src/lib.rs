@@ -10,7 +10,8 @@ use crate::fs_atomic::{
 };
 use crate::git_ops::{
     git_checkpoint_in_vault, git_status_in_vault, git_sync_ff_only_in_vault,
-    open_external_in_vault, CheckpointResult, GitError, GitStatusInfo, GitSyncResult,
+    open_external_in_vault, open_release_url_in_browser, CheckpointResult, GitError,
+    GitStatusInfo, GitSyncResult,
 };
 use crate::path_sandbox::{validate_vault_root, SandboxError};
 use crate::watcher::VaultWatcher;
@@ -375,6 +376,16 @@ fn open_in_external(
     })
 }
 
+#[tauri::command]
+fn open_release_url(url: String) -> Result<(), CommandError> {
+    open_release_url_in_browser(&url).map_err(|msg| CommandError {
+        code: "URL_BLOCKED".into(),
+        message: msg,
+        current_sha256: None,
+        expected_sha256: None,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -393,6 +404,7 @@ pub fn run() {
             git_create_checkpoint,
             git_sync_ff_only,
             open_in_external,
+            open_release_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quire desktop application");
