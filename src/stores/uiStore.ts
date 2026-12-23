@@ -72,7 +72,7 @@ export const useUiStore = create<UiState>((set) => ({
   languageOverride: null,
   pendingProposals: [],
   customAgentCmd: typeof window !== "undefined" ? loadSavedAgentCmd() : "agy",
-  appVersion: "0.1.0",
+  appVersion: "0.1.1",
   updateInfo: null,
 
   setVault: (vault) => set({ activeVault: vault }),

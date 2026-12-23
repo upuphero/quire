@@ -1,7 +1,7 @@
 {
   "name": "quire",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first long-form novel desktop workbench powered by Markdown, YAML, Git, and Tauri v2.",
   "type": "module",
   "packageManager": "pnpm@9.15.0",
